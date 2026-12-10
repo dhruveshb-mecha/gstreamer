@@ -3,6 +3,10 @@
 %{!?commit: %global commit 0000000000000000000000000000000000000000}
 %{!?shortcommit: %global shortcommit %(echo %{commit} | cut -c1-7)}
 %{!?snapshot_release: %global snapshot_release 1.git%{shortcommit}}
+%{!?pipewire_version: %global pipewire_version %(rpm -q --qf '%%{VERSION}' pipewire-libs 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || echo 1.6.12)}
+
+# Let rpmbuild download Source1 itself, so CI needs no extra fetch step
+%undefine _disable_source_fetch
 
 Name:           gstreamer
 Version:        %{project_version}
@@ -13,6 +17,8 @@ URL:            https://gitlab.freedesktop.org/gstreamer/gstreamer
 Source0:        %{name}-%{commit}.tar.gz
 # Fedora 45 ffmpeg removed AV_CODEC_ID_V308/V408/V410 (skip-list entries only)
 Patch0:         libav-ffmpeg-removed-codec-ids.patch
+# GitHub mirror of gitlab.freedesktop.org/pipewire/pipewire (same tags);
+Source1:        https://github.com/PipeWire/pipewire/archive/%{pipewire_version}/pipewire-%{pipewire_version}.tar.gz
 
 BuildRequires:  meson >= 1.4
 BuildRequires:  ninja-build
@@ -45,7 +51,14 @@ BuildRequires:  libogg-devel
 BuildRequires:  libvorbis-devel
 BuildRequires:  opus-devel
 
+# PipeWire GStreamer plugin (pipewiresrc / pipewiresink)
+BuildRequires:  dbus-devel
+BuildRequires:  patchelf
+BuildRequires:  pipewire-libs
+
 Requires:       glib2 >= 2.62
+# libgstpipewire.so loads the system libpipewire-0.3.so.0
+Requires:       pipewire-libs >= %{pipewire_version}
 
 %description
 GStreamer %{version} built from the advait-0/gstreamer h264-on-1.29.2 source tree at
@@ -59,7 +72,7 @@ Requires: %{name}%{?_isa} = %{version}-%{release}
 Headers and pkg-config files.
 
 %prep
-%autosetup -p1 -n %{name}-%{commit}
+%autosetup -p1 -n %{name}-%{commit} -a 1
 
 %build
 export CCACHE_DISABLE=1
@@ -129,8 +142,31 @@ meson setup builddir \
 
 meson compile -C builddir %{?_smp_mflags}
 
+export PKG_CONFIG_PATH=$PWD/builddir/meson-uninstalled${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
+
+meson setup pwbuild pipewire-%{pipewire_version} \
+  --prefix=/opt/gstreamer \
+  --libdir=lib64 \
+  --buildtype=release \
+  -Dauto_features=disabled \
+  -Dgstreamer=enabled \
+  -Dgstreamer-device-provider=enabled \
+  -Dsession-managers=[] \
+  -Dexamples=disabled \
+  -Dtests=disabled \
+  -Dinstalled_tests=disabled \
+  -Dman=disabled \
+  -Ddocs=disabled
+
+# Build only the plugin (and the libpipewire/SPA bits it links), not all of PipeWire
+meson compile -C pwbuild %{?_smp_mflags} gstpipewire
+
 %install
 DESTDIR=%{buildroot} meson install -C builddir
+
+install -m 0755 pwbuild/src/gst/libgstpipewire.so \
+  %{buildroot}/opt/gstreamer/lib64/gstreamer-1.0/libgstpipewire.so
+patchelf --remove-rpath %{buildroot}/opt/gstreamer/lib64/gstreamer-1.0/libgstpipewire.so
 
 required_plugins="
 libgstplayback.so
@@ -171,6 +207,8 @@ libgstgtk.so
 libgstgtkwayland.so
 
 libgstlibav.so
+
+libgstpipewire.so
 "
 
 for plugin in $required_plugins; do
@@ -218,6 +256,10 @@ EOF
 %postun -p /sbin/ldconfig
 
 %changelog
+* Thu Dec 10 2026 Advait <advaitd@mechasystems.com>
+- Build PipeWire GStreamer plugin (pipewiresrc/pipewiresink) against this tree
+  from PipeWire matching the system pipewire-libs version
+
 * Thu Dec 10 2026 Dhruvesh <dhruveshb@mechasystems.com>
 - Parametrize version and commit for CI builds on Fedora 45
 - Add patch for gst-libav to build against Fedora 45 ffmpeg
