@@ -21,6 +21,9 @@ jobs:
     timeout-minutes: 120
     container:
       image: fedora:45
+    outputs:
+      version: ${{ steps.vars.outputs.VERSION }}
+      short: ${{ steps.vars.outputs.SHORT }}
 
     steps:
       - name: Install git
@@ -34,6 +37,7 @@ jobs:
           fetch-depth: 1
 
       - name: Set build variables
+        id: vars
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           . /etc/os-release
@@ -44,7 +48,7 @@ jobs:
             echo "COMMIT=$commit"
             echo "SHORT=${commit:0:7}"
             echo "VERSION=$version"
-          } >> "$GITHUB_ENV"
+          } | tee -a "$GITHUB_ENV" >> "$GITHUB_OUTPUT"
 
       - name: Install build tools and dependencies
         run: |
@@ -95,3 +99,40 @@ jobs:
           path: out/*.rpm
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    needs: rpm
+    if: github.event_name == 'push' && github.ref == 'refs/heads/h264-on-1.29.2'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download RPMs
+        uses: actions/download-artifact@v4
+        with:
+          name: gstreamer-${{ needs.rpm.outputs.version }}-${{ needs.rpm.outputs.short }}-fc45-aarch64
+          path: out
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # libcamera builds pick the newest release matching gstreamer-*-fc45
+          TAG: gstreamer-${{ needs.rpm.outputs.version }}-${{ needs.rpm.outputs.short }}-fc45
+        run: |
+          {
+            echo "GStreamer ${{ needs.rpm.outputs.version }} ($GITHUB_SHA) RPMs for Fedora 45 aarch64."
+            echo "Installs under /opt/gstreamer."
+            echo
+            echo "Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo '```'
+            (cd out && ls -1 *.rpm)
+            echo '```'
+          } > notes.md
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/*.rpm --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" out/*.rpm -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --latest
+          fi
