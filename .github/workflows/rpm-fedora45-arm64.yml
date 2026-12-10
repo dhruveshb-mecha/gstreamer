@@ -2,10 +2,10 @@ name: rpm-fedora45-arm64
 
 on:
   pull_request:
-    branches: [h264-on-1.29.2]
+    branches: [h264-on-1.29.2, canary]
     types: [opened, synchronize, reopened]
   push:
-    branches: [h264-on-1.29.2]
+    branches: [h264-on-1.29.2, canary]
   workflow_dispatch:
 
 concurrency:
@@ -15,16 +15,28 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  PULP_CLI_VERSION: "0.41.1"
+  MECHANIX_PACKAGER_VERSION: "v0.0.3"
+
 jobs:
   rpm:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
+    # environment gives the version lookup read access to Pulp.
+    environment: canary
     container:
       image: fedora:45
+    outputs:
+      artifact: ${{ steps.vars.outputs.artifact }}
+    env:
+      MECHA_PULP_USERNAME: ${{ secrets.MECHA_PULP_USERNAME }}
+      MECHA_PULP_PASSWORD: ${{ secrets.MECHA_PULP_PASSWORD }}
+      MECHA_PULP_API_URL: ${{ vars.MECHA_PULP_API_URL }}
 
     steps:
       - name: Install git
-        run: dnf -y install git
+        run: dnf -y install git python3
 
       - name: Check out
         uses: actions/checkout@v4
@@ -33,18 +45,31 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
 
+      # The release is <n>.git<short>: n is the next free release number for
+      # this version in Pulp (mechanix-packager), so every build sorts above
+      # the previous one; a bare 1.git<short> would order commits by hash.
       - name: Set build variables
+        id: vars
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           . /etc/os-release
           test "$VERSION_ID" = "45"
           commit=$(git rev-parse HEAD)
           version=$(grep -m1 -oP "version\s*:\s*'\K[0-9]+\.[0-9]+\.[0-9]+" meson.build)
+          mkdir -p /tmp/mechanix-packager
+          curl -fsSL "https://github.com/mecha-org/mechanix-packager/archive/refs/tags/${MECHANIX_PACKAGER_VERSION}.tar.gz" \
+            | tar -xz -C /tmp/mechanix-packager --strip-components=1
+          n=$(python3 /tmp/mechanix-packager/resolve_version.py --format rpm \
+                --name gstreamer --upstream "$version" | python3 -c 'import json,sys; print(json.load(sys.stdin)["release"])')
+          release="$n.git${commit:0:7}"
+          echo "[INFO] gstreamer $version-$release.fc45"
           {
             echo "COMMIT=$commit"
             echo "SHORT=${commit:0:7}"
             echo "VERSION=$version"
+            echo "RELEASE=$release"
           } >> "$GITHUB_ENV"
+          echo "artifact=gstreamer-$version-${commit:0:7}-fc45-aarch64" >> "$GITHUB_OUTPUT"
 
       - name: Install build tools and dependencies
         run: |
@@ -66,7 +91,8 @@ jobs:
           rpmbuild -ba packaging/fedora/gstreamer.spec \
             --define "dist .fc45" \
             --define "commit $COMMIT" \
-            --define "project_version $VERSION"
+            --define "project_version $VERSION" \
+            --define "snapshot_release $RELEASE"
 
       - name: Check packages
         run: |
@@ -75,7 +101,7 @@ jobs:
           for f in RPMS/aarch64/*.rpm SRPMS/*.rpm; do
             case "$f" in *.fc45.aarch64.rpm|*.fc45.src.rpm) ;; *) echo "unexpected: $f"; exit 1 ;; esac
           done
-          main=RPMS/aarch64/gstreamer-$VERSION-1.git$SHORT.fc45.aarch64.rpm
+          main=RPMS/aarch64/gstreamer-$VERSION-$RELEASE.fc45.aarch64.rpm
           files=$(rpm -qpl "$main")
           grep -q libgstv4l2codecs.so <<< "$files"
           grep -q libgstlibav.so <<< "$files"
@@ -95,3 +121,79 @@ jobs:
           path: out/*.rpm
           if-no-files-found: error
           retention-days: 30
+
+  # Upload the aarch64 RPMs to the Mecha Pulp repo. Only canary and main
+  # publish; every other branch and every PR stops after the build.
+  publish:
+    name: publish (fc45)
+    needs: rpm
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04-arm
+    environment: canary
+    env:
+      MECHA_PULP_USERNAME: ${{ secrets.MECHA_PULP_USERNAME }}
+      MECHA_PULP_PASSWORD: ${{ secrets.MECHA_PULP_PASSWORD }}
+      MECHA_PULP_API_URL: ${{ vars.MECHA_PULP_API_URL }}
+      MECHA_PULP_RPM_CHANNEL: ${{ vars.MECHA_PULP_RPM_CHANNEL }}
+
+    steps:
+      - name: Download RPMs
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.rpm.outputs.artifact }}
+          path: out
+
+      - name: Setup | Pulp CLI
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/pulp-cli"
+          "$RUNNER_TEMP/pulp-cli/bin/pip" install --quiet "pulp-cli==${PULP_CLI_VERSION}"
+          echo "$RUNNER_TEMP/pulp-cli/bin" >> "$GITHUB_PATH"
+
+      - name: Configure Pulp CLI
+        run: |
+          set -euo pipefail
+          PULP_API_URL="$(printf '%s' "${MECHA_PULP_API_URL}" | tr -d '[:space:]')"
+          PULP_API_URL="${PULP_API_URL%/}"
+          [ -n "$PULP_API_URL" ] || { echo "[ERROR] MECHA_PULP_API_URL is empty"; exit 1; }
+          [ -n "$MECHA_PULP_RPM_CHANNEL" ] || { echo "[ERROR] MECHA_PULP_RPM_CHANNEL is empty"; exit 1; }
+          pulp config create \
+            --username "$MECHA_PULP_USERNAME" \
+            --password "$MECHA_PULP_PASSWORD" \
+            --base-url "$PULP_API_URL" \
+            --overwrite
+
+      # Uploading also signs each package (repo signing service) and publishes
+      # the repo; the canary distribution follows the repo automatically.
+      - name: Publish RPMs
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          REPO="repo-rpm-fedora-45-${MECHA_PULP_RPM_CHANNEL}"
+          rpms=(out/*.aarch64.rpm)
+          [ "${#rpms[@]}" -gt 0 ] || { echo "[ERROR] no aarch64 RPMs to publish"; ls -la out; exit 1; }
+          for rpm in "${rpms[@]}"; do
+            echo "[INFO] Uploading $(basename "$rpm") to $REPO"
+            pulp rpm content upload --repository "$REPO" --file "$rpm"
+          done
+
+      - name: Verify packages are served
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          BASE="https://pkg.mecha.so/repo/rpm/fedora-45/${MECHA_PULP_RPM_CHANNEL}"
+          for _ in $(seq 1 40); do
+            PRIMARY=$(curl -fsSL "$BASE/repodata/repomd.xml" | grep -oP 'href="\Krepodata/[^"]*primary\.xml[^"]*')
+            curl -fsSL "$BASE/$PRIMARY" | { zcat 2>/dev/null || cat; } > primary.xml
+            missing=0
+            for rpm in out/*.aarch64.rpm; do
+              grep "<location href=\"[^\"]*/$(basename "$rpm")\"" primary.xml >/dev/null || missing=$((missing+1))
+            done
+            if [ "$missing" -eq 0 ]; then
+              for rpm in out/*.aarch64.rpm; do echo "[INFO] served at $BASE: $(basename "$rpm")"; done
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "[ERROR] $missing package(s) not served at $BASE after 10 minutes"
+          exit 1
