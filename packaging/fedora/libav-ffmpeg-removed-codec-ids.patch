@@ -1,0 +1,30 @@
+diff --git a/subprojects/gst-libav/ext/libav/gstavviddec.c b/subprojects/gst-libav/ext/libav/gstavviddec.c
+index e21f3e1..648dcd4 100644
+--- a/subprojects/gst-libav/ext/libav/gstavviddec.c
++++ b/subprojects/gst-libav/ext/libav/gstavviddec.c
+@@ -3000,9 +3000,7 @@ gst_ffmpegviddec_register (GstPlugin * plugin)
+     if (in_plugin->id == AV_CODEC_ID_RAWVIDEO ||
+         in_plugin->id == AV_CODEC_ID_V210 ||
+         in_plugin->id == AV_CODEC_ID_V210X ||
+-        in_plugin->id == AV_CODEC_ID_V308 ||
+-        in_plugin->id == AV_CODEC_ID_V408 ||
+-        in_plugin->id == AV_CODEC_ID_V410 || in_plugin->id == AV_CODEC_ID_R210
++        in_plugin->id == AV_CODEC_ID_R210
+ #if LIBAVCODEC_VERSION_MAJOR < 61
+         || in_plugin->id == AV_CODEC_ID_AYUV
+ #endif
+diff --git a/subprojects/gst-libav/ext/libav/gstavvidenc.c b/subprojects/gst-libav/ext/libav/gstavvidenc.c
+index 2ae6a1b..4b240a3 100644
+--- a/subprojects/gst-libav/ext/libav/gstavvidenc.c
++++ b/subprojects/gst-libav/ext/libav/gstavvidenc.c
+@@ -1033,9 +1033,7 @@ gst_ffmpegvidenc_register (GstPlugin * plugin)
+     if (in_plugin->id == AV_CODEC_ID_RAWVIDEO ||
+         in_plugin->id == AV_CODEC_ID_V210 ||
+         in_plugin->id == AV_CODEC_ID_V210X ||
+-        in_plugin->id == AV_CODEC_ID_V308 ||
+-        in_plugin->id == AV_CODEC_ID_V408 ||
+-        in_plugin->id == AV_CODEC_ID_V410 || in_plugin->id == AV_CODEC_ID_R210
++        in_plugin->id == AV_CODEC_ID_R210
+ #if LIBAVCODEC_VERSION_MAJOR < 61
+         || in_plugin->id == AV_CODEC_ID_AYUV
+ #endif

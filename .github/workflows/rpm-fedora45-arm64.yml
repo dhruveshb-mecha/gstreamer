@@ -1,0 +1,97 @@
+name: rpm-fedora45-arm64
+
+on:
+  pull_request:
+    branches: [h264-on-1.29.2]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [h264-on-1.29.2]
+  workflow_dispatch:
+
+concurrency:
+  group: rpm-fedora45-arm64-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    container:
+      image: fedora:45
+
+    steps:
+      - name: Install git
+        run: dnf -y install git
+
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # build the PR head commit, not the merge commit
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+
+      - name: Set build variables
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . /etc/os-release
+          test "$VERSION_ID" = "45"
+          commit=$(git rev-parse HEAD)
+          version=$(grep -m1 -oP "version\s*:\s*'\K[0-9]+\.[0-9]+\.[0-9]+" meson.build)
+          {
+            echo "COMMIT=$commit"
+            echo "SHORT=${commit:0:7}"
+            echo "VERSION=$version"
+          } >> "$GITHUB_ENV"
+
+      - name: Install build tools and dependencies
+        run: |
+          dnf -y install rpm-build dnf-plugins-core
+          dnf -y builddep \
+            --define "commit $COMMIT" \
+            packaging/fedora/gstreamer.spec
+
+      - name: Prepare sources
+        run: |
+          mkdir -p ~/rpmbuild/SOURCES
+          git archive --format=tar.gz \
+            --prefix="gstreamer-$COMMIT/" \
+            -o ~/rpmbuild/SOURCES/gstreamer-$COMMIT.tar.gz HEAD
+          cp packaging/fedora/libav-ffmpeg-removed-codec-ids.patch ~/rpmbuild/SOURCES/
+
+      - name: Build RPMs
+        run: |
+          rpmbuild -ba packaging/fedora/gstreamer.spec \
+            --define "dist .fc45" \
+            --define "commit $COMMIT" \
+            --define "project_version $VERSION"
+
+      - name: Check packages
+        run: |
+          cd ~/rpmbuild
+          ls -l RPMS/aarch64 SRPMS
+          for f in RPMS/aarch64/*.rpm SRPMS/*.rpm; do
+            case "$f" in *.fc45.aarch64.rpm|*.fc45.src.rpm) ;; *) echo "unexpected: $f"; exit 1 ;; esac
+          done
+          main=RPMS/aarch64/gstreamer-$VERSION-1.git$SHORT.fc45.aarch64.rpm
+          files=$(rpm -qpl "$main")
+          grep -q libgstv4l2codecs.so <<< "$files"
+          grep -q libgstlibav.so <<< "$files"
+          {
+            echo "### Built packages"
+            echo '```'
+            rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' RPMS/aarch64/*.rpm SRPMS/*.rpm
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp RPMS/aarch64/*.rpm SRPMS/*.rpm "$GITHUB_WORKSPACE/out/"
+
+      - name: Upload RPMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: gstreamer-${{ env.VERSION }}-${{ env.SHORT }}-fc45-aarch64
+          path: out/*.rpm
+          if-no-files-found: error
+          retention-days: 30
