@@ -70,3 +70,9 @@ gboolean   gst_v4l2_format_from_drm_format (guint32 drm_fourcc,
 guint      gst_v4l2_format_get_n_planes (GstVideoInfoDmaDrm * info);
 
 GstCaps *  gst_v4l2_format_sort_caps (GstCaps * caps);
+
+void       gst_v4l2_colorimetry_to_v4l2 (const GstVideoColorimetry * cinfo,
+                                         struct v4l2_pix_format_mplane * pix);
+
+gboolean   gst_v4l2_colorimetry_from_v4l2 (const struct v4l2_pix_format_mplane * pix,
+                                           GstVideoColorimetry * cinfo);

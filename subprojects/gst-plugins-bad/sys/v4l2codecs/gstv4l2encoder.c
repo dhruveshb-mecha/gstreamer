@@ -458,7 +458,8 @@ gst_v4l2_encoder_enum_sink_fmt (GstV4l2Encoder * self, gint i,
 
 gboolean
 gst_v4l2_encoder_select_sink_format (GstV4l2Encoder * self, GstCaps * caps,
-    GstVideoInfoDmaDrm * vinfo_drm)
+    const GstVideoColorimetry * coded_request, GstVideoInfoDmaDrm * vinfo_drm,
+    GstVideoColorimetry * coded)
 {
   gint ret;
   struct v4l2_format fmt = {
@@ -469,6 +470,7 @@ gst_v4l2_encoder_select_sink_format (GstV4l2Encoder * self, GstCaps * caps,
   gint width;
   gint height;
   GstVideoInfoDmaDrm tmp_vinfo_drm;
+  GstVideoColorimetry cinfo;
 
   if (gst_caps_is_empty (caps))
     return FALSE;
@@ -499,22 +501,42 @@ gst_v4l2_encoder_select_sink_format (GstV4l2Encoder * self, GstCaps * caps,
     return FALSE;
   }
 
-  if (pix_fmt != fmt.fmt.pix_mp.pixelformat
-      || fmt.fmt.pix_mp.width != width || fmt.fmt.pix_mp.height != height) {
-    GST_DEBUG_OBJECT (self,
-        "Trying to use peer format: %s V4L2 %" GST_FOURCC_FORMAT " DRM %"
-        GST_FOURCC_FORMAT ":0x%016" G_GINT64_MODIFIER "x",
-        gst_video_format_to_string (format), GST_FOURCC_ARGS (pix_fmt),
-        GST_FOURCC_ARGS (tmp_vinfo_drm.drm_fourcc), tmp_vinfo_drm.drm_modifier);
-    fmt.fmt.pix_mp.pixelformat = pix_fmt;
-    fmt.fmt.pix_mp.width = width;
-    fmt.fmt.pix_mp.height = height;
-
-    ret = ioctl (self->video_fd, VIDIOC_S_FMT, &fmt);
-    if (ret < 0) {
-      GST_ERROR_OBJECT (self, "VIDIOC_S_FMT failed: %s", g_strerror (errno));
-      return FALSE;
+  /*
+   * The coded stream keeps the input's colorimetry, except from RGB, which the
+   * encoder converts: then the Y'CbCr encoding and range are downstream's
+   * request, or the driver's default.
+   */
+  cinfo = tmp_vinfo_drm.vinfo.colorimetry;
+  if (GST_VIDEO_INFO_IS_RGB (&tmp_vinfo_drm.vinfo)) {
+    if (coded_request) {
+      cinfo = *coded_request;
+    } else {
+      cinfo.matrix = GST_VIDEO_COLOR_MATRIX_UNKNOWN;
+      cinfo.range = GST_VIDEO_COLOR_RANGE_UNKNOWN;
     }
+  }
+
+  GST_DEBUG_OBJECT (self,
+      "Trying to use peer format: %s V4L2 %" GST_FOURCC_FORMAT " DRM %"
+      GST_FOURCC_FORMAT ":0x%016" G_GINT64_MODIFIER "x",
+      gst_video_format_to_string (format), GST_FOURCC_ARGS (pix_fmt),
+      GST_FOURCC_ARGS (tmp_vinfo_drm.drm_fourcc), tmp_vinfo_drm.drm_modifier);
+  fmt.fmt.pix_mp.pixelformat = pix_fmt;
+  fmt.fmt.pix_mp.width = width;
+  fmt.fmt.pix_mp.height = height;
+  gst_v4l2_colorimetry_to_v4l2 (&cinfo, &fmt.fmt.pix_mp);
+
+  ret = ioctl (self->video_fd, VIDIOC_S_FMT, &fmt);
+  if (ret < 0) {
+    GST_ERROR_OBJECT (self, "VIDIOC_S_FMT failed: %s", g_strerror (errno));
+    return FALSE;
+  }
+
+  if (coded && !gst_v4l2_colorimetry_from_v4l2 (&fmt.fmt.pix_mp, coded)) {
+    coded->range = GST_VIDEO_COLOR_RANGE_UNKNOWN;
+    coded->matrix = GST_VIDEO_COLOR_MATRIX_UNKNOWN;
+    coded->transfer = GST_VIDEO_TRANSFER_UNKNOWN;
+    coded->primaries = GST_VIDEO_COLOR_PRIMARIES_UNKNOWN;
   }
 
   if (!gst_v4l2_format_to_dma_drm_info (&fmt, vinfo_drm)) {

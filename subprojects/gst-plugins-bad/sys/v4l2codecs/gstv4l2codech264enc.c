@@ -77,6 +77,8 @@ struct _GstV4l2CodecH264Enc
   GstV4l2Encoder *encoder;
   GstVideoCodecState *output_state;
   GstVideoInfoDmaDrm vinfo_drm;
+  /* Of the coded stream, as the driver set it up. */
+  GstVideoColorimetry colorimetry;
   gint width;
   gint height;
   gint width_in_macroblocks;
@@ -253,6 +255,72 @@ gst_v4l2_codec_h264_enc_stop (GstVideoEncoder * encoder)
   return GST_VIDEO_ENCODER_CLASS (parent_class)->stop (encoder);
 }
 
+static gboolean
+gst_v4l2_codec_h264_enc_is_rgb (const GValue * format)
+{
+  const GstVideoFormatInfo *finfo =
+      gst_video_format_get_info (gst_video_format_from_string
+      (g_value_get_string (format)));
+
+  return finfo && GST_VIDEO_FORMAT_INFO_IS_RGB (finfo);
+}
+
+/*
+ * The encoder converts RGB input to the coded stream's Y'CbCr, so a colorimetry
+ * downstream asks for doesn't constrain RGB input: drop it from the RGB formats,
+ * splitting them out of mixed format lists.
+ */
+static GstCaps *
+gst_v4l2_codec_h264_enc_rgb_any_colorimetry (GstCaps * caps)
+{
+  GstCaps *result = gst_caps_new_empty ();
+
+  for (guint i = 0; i < gst_caps_get_size (caps); i++) {
+    GstStructure *s = gst_caps_get_structure (caps, i);
+    GstCapsFeatures *features = gst_caps_get_features (caps, i);
+    const GValue *formats = gst_structure_get_value (s, "format");
+    GValue rgb = G_VALUE_INIT, other = G_VALUE_INIT;
+
+    if (!formats || !gst_structure_has_field (s, "colorimetry")) {
+      gst_caps_append_structure_full (result, gst_structure_copy (s),
+          gst_caps_features_copy (features));
+      continue;
+    }
+
+    g_value_init (&rgb, GST_TYPE_LIST);
+    g_value_init (&other, GST_TYPE_LIST);
+    if (GST_VALUE_HOLDS_LIST (formats)) {
+      for (guint j = 0; j < gst_value_list_get_size (formats); j++) {
+        const GValue *f = gst_value_list_get_value (formats, j);
+        gst_value_list_append_value (gst_v4l2_codec_h264_enc_is_rgb (f) ?
+            &rgb : &other, f);
+      }
+    } else if (G_VALUE_HOLDS_STRING (formats)) {
+      gst_value_list_append_value (gst_v4l2_codec_h264_enc_is_rgb (formats) ?
+          &rgb : &other, formats);
+    }
+
+    if (gst_value_list_get_size (&other) > 0) {
+      GstStructure *o = gst_structure_copy (s);
+      gst_structure_set_value (o, "format", &other);
+      gst_caps_append_structure_full (result, o,
+          gst_caps_features_copy (features));
+    }
+    if (gst_value_list_get_size (&rgb) > 0) {
+      GstStructure *r = gst_structure_copy (s);
+      gst_structure_set_value (r, "format", &rgb);
+      gst_structure_remove_field (r, "colorimetry");
+      gst_caps_append_structure_full (result, r,
+          gst_caps_features_copy (features));
+    }
+    g_value_unset (&rgb);
+    g_value_unset (&other);
+  }
+
+  gst_caps_unref (caps);
+  return gst_caps_simplify (result);
+}
+
 static GstCaps *
 gst_v4l2_codec_h264_enc_getcaps (GstVideoEncoder * encoder, GstCaps * filter)
 {
@@ -262,7 +330,14 @@ gst_v4l2_codec_h264_enc_getcaps (GstVideoEncoder * encoder, GstCaps * filter)
   caps = gst_v4l2_encoder_list_sink_formats (self->encoder);
   GST_DEBUG_OBJECT (self, "Supported input formats: %" GST_PTR_FORMAT, caps);
 
-  result = gst_video_encoder_proxy_getcaps (encoder, caps, filter);
+  result = gst_video_encoder_proxy_getcaps (encoder, caps, NULL);
+  result = gst_v4l2_codec_h264_enc_rgb_any_colorimetry (result);
+  if (filter) {
+    GstCaps *tmp = gst_caps_intersect_full (filter, result,
+        GST_CAPS_INTERSECT_FIRST);
+    gst_caps_unref (result);
+    result = tmp;
+  }
 
   if (caps)
     gst_caps_unref (caps);
@@ -522,21 +597,21 @@ gst_v4l2_codec_h264_enc_init_sps (GstV4l2CodecH264Enc * self,
   }
   // set colorimetry
   sps->vui_parameters_present_flag = 1;
-  if (state->info.colorimetry.range != GST_VIDEO_COLOR_RANGE_UNKNOWN &&
-      state->info.colorimetry.matrix != GST_VIDEO_COLOR_MATRIX_UNKNOWN &&
-      state->info.colorimetry.transfer != GST_VIDEO_TRANSFER_UNKNOWN &&
-      state->info.colorimetry.primaries != GST_VIDEO_COLOR_PRIMARIES_UNKNOWN) {
+  if (self->colorimetry.range != GST_VIDEO_COLOR_RANGE_UNKNOWN &&
+      self->colorimetry.matrix != GST_VIDEO_COLOR_MATRIX_UNKNOWN &&
+      self->colorimetry.transfer != GST_VIDEO_TRANSFER_UNKNOWN &&
+      self->colorimetry.primaries != GST_VIDEO_COLOR_PRIMARIES_UNKNOWN) {
 
     sps->vui_parameters.video_signal_type_present_flag = 1;
     sps->vui_parameters.video_format = 5;
     sps->vui_parameters.colour_description_present_flag = 1;
     sps->vui_parameters.colour_primaries =
-        gst_video_color_primaries_to_iso (state->info.colorimetry.primaries);
+        gst_video_color_primaries_to_iso (self->colorimetry.primaries);
     sps->vui_parameters.transfer_characteristics =
-        gst_video_transfer_function_to_iso (state->info.colorimetry.transfer);
+        gst_video_transfer_function_to_iso (self->colorimetry.transfer);
     sps->vui_parameters.matrix_coefficients =
-        gst_video_color_matrix_to_iso (state->info.colorimetry.matrix);
-    if (state->info.colorimetry.range == GST_VIDEO_COLOR_RANGE_0_255) {
+        gst_video_color_matrix_to_iso (self->colorimetry.matrix);
+    if (self->colorimetry.range == GST_VIDEO_COLOR_RANGE_0_255) {
       sps->vui_parameters.video_full_range_flag = 1;
     }
   }
@@ -759,11 +834,33 @@ gst_v4l2_codec_h264_enc_v4l2_get_sps_pps (GstV4l2CodecH264Enc * self,
 static gboolean
 gst_v4l2_codec_h264_enc_v4l2_set_rc (GstV4l2CodecH264Enc * self);
 
+/* The colorimetry downstream fixed for the stream, if any. */
+static gboolean
+gst_v4l2_codec_h264_enc_downstream_colorimetry (GstV4l2CodecH264Enc * self,
+    GstVideoColorimetry * cinfo)
+{
+  GstCaps *caps;
+  const gchar *str = NULL;
+  gboolean ret = FALSE;
+
+  caps = gst_pad_peer_query_caps (GST_VIDEO_ENCODER_SRC_PAD (self), NULL);
+  if (caps && !gst_caps_is_empty (caps) && !gst_caps_is_any (caps))
+    str = gst_structure_get_string (gst_caps_get_structure (caps, 0),
+        "colorimetry");
+  if (str)
+    ret = gst_video_colorimetry_from_string (cinfo, str);
+  gst_clear_caps (&caps);
+
+  return ret;
+}
+
 static gboolean
 gst_v4l2_codec_h264_enc_set_format (GstVideoEncoder * encoder,
     GstVideoCodecState * state)
 {
   GstV4l2CodecH264Enc *self = GST_V4L2_CODEC_H264_ENC (encoder);
+  GstVideoColorimetry request;
+  gboolean has_request;
   GstCaps *caps;
 
   gst_v4l2_encoder_streamoff (self->encoder, GST_PAD_SINK);
@@ -779,8 +876,10 @@ gst_v4l2_codec_h264_enc_set_format (GstVideoEncoder * encoder,
     return FALSE;
   }
 
+  has_request = gst_v4l2_codec_h264_enc_downstream_colorimetry (self, &request);
   if (!gst_v4l2_encoder_select_sink_format (self->encoder, state->caps,
-          &self->vinfo_drm)) {
+          has_request ? &request : NULL, &self->vinfo_drm,
+          &self->colorimetry)) {
     GST_ELEMENT_ERROR (self, CORE, NEGOTIATION,
         ("Failed to configure H264 encoder"),
         ("gst_v4l2_encoder_select_sink_format() failed: %s",
@@ -814,6 +913,7 @@ gst_v4l2_codec_h264_enc_set_format (GstVideoEncoder * encoder,
   self->output_state =
       gst_video_encoder_set_output_state (GST_VIDEO_ENCODER (self),
       caps, state);
+  self->output_state->info.colorimetry = self->colorimetry;
 
   if (gst_video_encoder_negotiate (encoder)) {
     if (!gst_v4l2_encoder_streamon (self->encoder, GST_PAD_SINK)) {

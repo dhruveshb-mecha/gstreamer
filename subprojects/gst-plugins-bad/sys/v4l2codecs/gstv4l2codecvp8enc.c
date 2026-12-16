@@ -307,8 +307,8 @@ gst_v4l2_codec_vp8_enc_set_format (GstVideoEncoder * encoder,
     return FALSE;
   }
 
-  if (!gst_v4l2_encoder_select_sink_format (self->encoder, state->caps,
-          &self->vinfo_drm)) {
+  if (!gst_v4l2_encoder_select_sink_format (self->encoder, state->caps, NULL,
+          &self->vinfo_drm, NULL)) {
     GST_ELEMENT_ERROR (self, CORE, NEGOTIATION,
         ("Failed to configure VP8 encoder"),
         ("gst_v4l2_encoder_select_sink_format() failed: %s",

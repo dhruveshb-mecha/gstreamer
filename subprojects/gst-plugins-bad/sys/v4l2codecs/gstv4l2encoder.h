@@ -56,7 +56,9 @@ GstCaps *         gst_v4l2_encoder_list_sink_formats (GstV4l2Encoder * self);
 
 gboolean          gst_v4l2_encoder_select_sink_format (GstV4l2Encoder * self,
                                                        GstCaps * caps,
-                                                       GstVideoInfoDmaDrm * vinfo_drm);
+                                                       const GstVideoColorimetry * coded_request,
+                                                       GstVideoInfoDmaDrm * vinfo_drm,
+                                                       GstVideoColorimetry * coded);
 
 gboolean          gst_v4l2_encoder_enum_src_formats (GstV4l2Encoder * self,
                                                      gint i, guint32 * out_fmt);

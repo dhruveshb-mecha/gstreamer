@@ -390,3 +390,187 @@ gst_v4l2_format_sort_caps (GstCaps * caps)
 
   return ret;
 }
+
+/* Based on Hugues Fruchet's "v4l2codecs: add colorimetry support at sink pad". */
+void
+gst_v4l2_colorimetry_to_v4l2 (const GstVideoColorimetry * cinfo,
+    struct v4l2_pix_format_mplane *pix)
+{
+  pix->colorspace = V4L2_COLORSPACE_DEFAULT;
+  pix->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
+  pix->quantization = V4L2_QUANTIZATION_DEFAULT;
+  pix->xfer_func = V4L2_XFER_FUNC_DEFAULT;
+
+  switch (cinfo->primaries) {
+    case GST_VIDEO_COLOR_PRIMARIES_BT709:
+      /* Two colorspaces use these primaries; the range tells them apart. */
+      if (cinfo->range == GST_VIDEO_COLOR_RANGE_16_235)
+        pix->colorspace = V4L2_COLORSPACE_REC709;
+      else
+        pix->colorspace = V4L2_COLORSPACE_SRGB;
+      break;
+    case GST_VIDEO_COLOR_PRIMARIES_BT2020:
+      pix->colorspace = V4L2_COLORSPACE_BT2020;
+      break;
+    case GST_VIDEO_COLOR_PRIMARIES_BT470M:
+      pix->colorspace = V4L2_COLORSPACE_470_SYSTEM_M;
+      break;
+    case GST_VIDEO_COLOR_PRIMARIES_BT470BG:
+      pix->colorspace = V4L2_COLORSPACE_470_SYSTEM_BG;
+      break;
+    case GST_VIDEO_COLOR_PRIMARIES_SMPTE170M:
+      pix->colorspace = V4L2_COLORSPACE_SMPTE170M;
+      break;
+    case GST_VIDEO_COLOR_PRIMARIES_SMPTE240M:
+      pix->colorspace = V4L2_COLORSPACE_SMPTE240M;
+      break;
+    default:
+      break;
+  }
+
+  switch (cinfo->range) {
+    case GST_VIDEO_COLOR_RANGE_0_255:
+      pix->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+      break;
+    case GST_VIDEO_COLOR_RANGE_16_235:
+      pix->quantization = V4L2_QUANTIZATION_LIM_RANGE;
+      break;
+    default:
+      break;
+  }
+
+  switch (cinfo->matrix) {
+    case GST_VIDEO_COLOR_MATRIX_FCC:
+    case GST_VIDEO_COLOR_MATRIX_BT601:
+      pix->ycbcr_enc = V4L2_YCBCR_ENC_601;
+      break;
+    case GST_VIDEO_COLOR_MATRIX_BT709:
+      pix->ycbcr_enc = V4L2_YCBCR_ENC_709;
+      break;
+    case GST_VIDEO_COLOR_MATRIX_SMPTE240M:
+      pix->ycbcr_enc = V4L2_YCBCR_ENC_SMPTE240M;
+      break;
+    case GST_VIDEO_COLOR_MATRIX_BT2020:
+      pix->ycbcr_enc = V4L2_YCBCR_ENC_BT2020;
+      break;
+    default:
+      break;
+  }
+
+  switch (cinfo->transfer) {
+    case GST_VIDEO_TRANSFER_BT601:
+    case GST_VIDEO_TRANSFER_BT709:
+    case GST_VIDEO_TRANSFER_BT2020_10:
+    case GST_VIDEO_TRANSFER_BT2020_12:
+      pix->xfer_func = V4L2_XFER_FUNC_709;
+      break;
+    case GST_VIDEO_TRANSFER_SRGB:
+      pix->xfer_func = V4L2_XFER_FUNC_SRGB;
+      break;
+    case GST_VIDEO_TRANSFER_GAMMA10:
+      pix->xfer_func = V4L2_XFER_FUNC_NONE;
+      break;
+    case GST_VIDEO_TRANSFER_SMPTE240M:
+      pix->xfer_func = V4L2_XFER_FUNC_SMPTE240M;
+      break;
+    case GST_VIDEO_TRANSFER_SMPTE2084:
+      pix->xfer_func = V4L2_XFER_FUNC_SMPTE2084;
+      break;
+    default:
+      break;
+  }
+}
+
+/* The colorimetry of Y'CbCr data described by @pix, with V4L2's defaults
+ * applied. FALSE if @pix doesn't say. */
+gboolean
+gst_v4l2_colorimetry_from_v4l2 (const struct v4l2_pix_format_mplane *pix,
+    GstVideoColorimetry * cinfo)
+{
+  enum v4l2_colorspace colorspace = pix->colorspace;
+  enum v4l2_ycbcr_encoding enc = pix->ycbcr_enc;
+  enum v4l2_quantization quant = pix->quantization;
+  enum v4l2_xfer_func xfer = pix->xfer_func;
+
+  if (colorspace == V4L2_COLORSPACE_DEFAULT)
+    return FALSE;
+
+  if (enc == V4L2_YCBCR_ENC_DEFAULT)
+    enc = V4L2_MAP_YCBCR_ENC_DEFAULT (colorspace);
+  if (quant == V4L2_QUANTIZATION_DEFAULT)
+    quant = V4L2_MAP_QUANTIZATION_DEFAULT (FALSE, colorspace, enc);
+  if (xfer == V4L2_XFER_FUNC_DEFAULT)
+    xfer = V4L2_MAP_XFER_FUNC_DEFAULT (colorspace);
+
+  switch (colorspace) {
+    case V4L2_COLORSPACE_SRGB:
+    case V4L2_COLORSPACE_REC709:
+    case V4L2_COLORSPACE_JPEG:
+      cinfo->primaries = GST_VIDEO_COLOR_PRIMARIES_BT709;
+      break;
+    case V4L2_COLORSPACE_BT2020:
+      cinfo->primaries = GST_VIDEO_COLOR_PRIMARIES_BT2020;
+      break;
+    case V4L2_COLORSPACE_470_SYSTEM_M:
+      cinfo->primaries = GST_VIDEO_COLOR_PRIMARIES_BT470M;
+      break;
+    case V4L2_COLORSPACE_470_SYSTEM_BG:
+      cinfo->primaries = GST_VIDEO_COLOR_PRIMARIES_BT470BG;
+      break;
+    case V4L2_COLORSPACE_SMPTE170M:
+      cinfo->primaries = GST_VIDEO_COLOR_PRIMARIES_SMPTE170M;
+      break;
+    case V4L2_COLORSPACE_SMPTE240M:
+      cinfo->primaries = GST_VIDEO_COLOR_PRIMARIES_SMPTE240M;
+      break;
+    default:
+      cinfo->primaries = GST_VIDEO_COLOR_PRIMARIES_UNKNOWN;
+      break;
+  }
+
+  switch (enc) {
+    case V4L2_YCBCR_ENC_601:
+    case V4L2_YCBCR_ENC_XV601:
+      cinfo->matrix = GST_VIDEO_COLOR_MATRIX_BT601;
+      break;
+    case V4L2_YCBCR_ENC_709:
+    case V4L2_YCBCR_ENC_XV709:
+      cinfo->matrix = GST_VIDEO_COLOR_MATRIX_BT709;
+      break;
+    case V4L2_YCBCR_ENC_BT2020:
+      cinfo->matrix = GST_VIDEO_COLOR_MATRIX_BT2020;
+      break;
+    case V4L2_YCBCR_ENC_SMPTE240M:
+      cinfo->matrix = GST_VIDEO_COLOR_MATRIX_SMPTE240M;
+      break;
+    default:
+      cinfo->matrix = GST_VIDEO_COLOR_MATRIX_UNKNOWN;
+      break;
+  }
+
+  cinfo->range = quant == V4L2_QUANTIZATION_FULL_RANGE ?
+      GST_VIDEO_COLOR_RANGE_0_255 : GST_VIDEO_COLOR_RANGE_16_235;
+
+  switch (xfer) {
+    case V4L2_XFER_FUNC_709:
+      cinfo->transfer = GST_VIDEO_TRANSFER_BT709;
+      break;
+    case V4L2_XFER_FUNC_SRGB:
+      cinfo->transfer = GST_VIDEO_TRANSFER_SRGB;
+      break;
+    case V4L2_XFER_FUNC_NONE:
+      cinfo->transfer = GST_VIDEO_TRANSFER_GAMMA10;
+      break;
+    case V4L2_XFER_FUNC_SMPTE240M:
+      cinfo->transfer = GST_VIDEO_TRANSFER_SMPTE240M;
+      break;
+    case V4L2_XFER_FUNC_SMPTE2084:
+      cinfo->transfer = GST_VIDEO_TRANSFER_SMPTE2084;
+      break;
+    default:
+      cinfo->transfer = GST_VIDEO_TRANSFER_UNKNOWN;
+      break;
+  }
+
+  return TRUE;
+}
