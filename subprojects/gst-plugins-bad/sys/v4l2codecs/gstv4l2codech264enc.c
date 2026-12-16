@@ -353,15 +353,21 @@ gst_v4l2_codec_h264_enc_propose_allocation (GstVideoEncoder * encoder,
 {
   GstV4l2CodecH264Enc *self = GST_V4L2_CODEC_H264_ENC (encoder);
   GstV4l2CodecPool *pool = NULL;
+  GstCaps *caps;
   gboolean need_pool;
 
-  gst_query_parse_allocation (query, NULL, &need_pool);
+  gst_query_parse_allocation (query, &caps, &need_pool);
 
-  if (need_pool)
-    pool = gst_v4l2_codec_pool_new (self->sink_allocator, &self->vinfo_drm);
+  /* Without caps there is no format yet, and so no allocator for a pool. */
+  if (caps && self->sink_allocator) {
+    if (need_pool)
+      pool = gst_v4l2_codec_pool_new (self->sink_allocator, &self->vinfo_drm);
 
-  gst_query_add_allocation_pool (query, GST_BUFFER_POOL (pool),
-      self->vinfo_drm.vinfo.size, 2, 0);
+    gst_query_add_allocation_pool (query, GST_BUFFER_POOL (pool),
+        self->vinfo_drm.vinfo.size, 2, 0);
+    if (pool)
+      gst_object_unref (pool);
+  }
   gst_query_add_allocation_meta (query, GST_VIDEO_META_API_TYPE, NULL);
 
   return GST_VIDEO_ENCODER_CLASS (parent_class)->propose_allocation (encoder,
